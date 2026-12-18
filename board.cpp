@@ -1,177 +1,111 @@
 #include "board.h"
+
+#include <cassert>
+#include <cstring>
 #include <iomanip>
+#include <iostream>
 
-char _pockets_move_cache[num_of_pockets * num_of_pockets * max_num_of_balls_in_pot]; // easly fit in L1 cache
-char _pockets_last_pos_cache[num_of_pockets * max_num_of_balls_in_pot]; // easly fit in L1 cache
+namespace {
 
-void board::reset()
+// For every starting pit and every stone count: how many stones each pocket gets,
+// and where the last stone lands. Sowing n stones is then one table lookup and
+// two 64-bit additions, whatever n is. Built at compile time; 15 KB, fits in L1.
+struct sow_tables
 {
-	memcpy((void*)_pockets, (void*)_pockets_reset, num_of_pockets);
-	//memcpy((void*)_pockets, (void*)_pockets_test1, num_of_pockets);
+    alignas(16) uint8_t add[13][kMaxInPocket + 1][16];
+    uint8_t last[13][kMaxInPocket + 1];
+};
+
+constexpr sow_tables make_sow_tables()
+{
+    sow_tables t{};
+    for (int from = 0; from < 13; from++) {
+        if (from == kStore[0])
+            continue;
+        const int skip = kStore[1 - side_of(from)];
+        t.last[from][0] = from;
+        for (int n = 1; n <= kMaxInPocket; n++) {
+            // n stones = the sowing of n - 1 stones plus one more in the next pocket
+            int p = t.last[from][n - 1];
+            do
+                p = (p + 1) % 14;
+            while (p == skip);
+            for (int i = 0; i < 16; i++)
+                t.add[from][n][i] = t.add[from][n - 1][i];
+            t.add[from][n][p]++;
+            t.last[from][n] = p;
+        }
+    }
+    return t;
 }
 
-bool board::move(char pos, board &bout)
+constexpr sow_tables kSow = make_sow_tables();
+
+// Adds 16 pocket counts at once. No pocket can go over 72, so no byte
+// carries into the next one, and two 64-bit additions do it exactly.
+inline void add16(uint8_t* dst, const uint8_t* src)
 {
-	char n = _pockets[pos];
-
-	if (n == 0)
-		return false;
-
-	
-	char pos_save = pos;
-	bool side  =pos < 6;
-	bool new_side = side;
-
-	bout = *this;
-	bool first_round = true;
-
-	while ((n > 0 && first_round || n>1) && side == new_side && pos != 13 && pos != 6)
-	{
-
-		short next_move = (n * num_of_pockets + pos * num_of_pockets * max_num_of_balls_in_pot); // take move from cache
-		short last_pot_move = (n + pos * max_num_of_balls_in_pot); // take move from cache
-		char* pCache = &_pockets_move_cache[next_move];
-			
-		for (int i = 0; i < num_of_pockets; ++i)
-			bout._pockets[i] = pCache[i] + bout._pockets[i];
-
-		//next pos will be :
-
-		pos = _pockets_last_pos_cache[last_pot_move]; // (pos + n) % (num_of_pockets - 1);
-		n = bout._pockets[pos];
-		new_side = pos < 6;
-		first_round = false;
-	}
-
-	// if landed on own empty spot take opsite pos for yourself 
-
-	if (n == 1 && new_side == side && pos != 13 && pos != 6)
-	{
-		char take_balls = 12 - pos;
-		bout._pockets[side?6:13] += bout._pockets[take_balls] + 1;
-		bout._pockets[take_balls] = 0;
-		bout._pockets[pos] = 0;
-
-
-	}
-	int sum = 0;
-	for (int i = 0; i < 14; i++)
-	{
-		sum += bout._pockets[i];
-	}
-	if (sum != 72)
-		int gfd = 54646;
-
-	return true;
-}
-void board::prepare_cache()
-{
-	for (char pos = 0; pos < 13; pos++)
-	{
-
-		if (pos == 6)
-			continue;
-
-		for (char n = 0; n < max_num_of_balls_in_pot; n++) // n is how manny balls in the pot we want to move
-		{
-			// fill one move
-
-			char d = n / (num_of_pockets - 1);
-			char r = n % (num_of_pockets - 1);
-			short next_move = (n * num_of_pockets + pos * num_of_pockets * max_num_of_balls_in_pot);
-			short move_end = (n  + pos * max_num_of_balls_in_pot);
-			_pockets_move_cache[next_move + pos] = d - n;
-			int dr = r;
-
-			if (dr==0)
-				_pockets_last_pos_cache[move_end] = pos;
-			for (int i = 1; i < num_of_pockets; i++)
-			{
-				char cyclic = ((i + pos) % (num_of_pockets));
-
-				if (cyclic == 6 && pos > 6)
-					_pockets_move_cache[next_move + 6] = 0;
-				else if (cyclic == 13 && pos < 6)
-					_pockets_move_cache[next_move + 13] = 0;
-				else if (dr > 0)
-				{
-					_pockets_move_cache[next_move + cyclic] = d + 1;
-					dr--;
-					if (dr == 0)
-						_pockets_last_pos_cache[move_end] = cyclic;
-				}
-				else
-					_pockets_move_cache[next_move + cyclic] = d;
-
-			}
-
-		}
-	}
-
-
-}
-void board::validate_cache()
-{
-	std::ofstream f("log_cache.txt");
-	for (char pos = 0; pos < 13; pos++)
-	{
-		if (pos == 6)
-			continue;
-		for (char n = 0; n < max_num_of_balls_in_pot; n++) // n is how manny balls in the pot we want to move
-		{
-			// fill one move
-			short next_move = (n * num_of_pockets + pos * num_of_pockets * max_num_of_balls_in_pot);
-			short last_move = (n + pos * max_num_of_balls_in_pot);
-
-			for (size_t i = 0; i < num_of_pockets; i++)
-				f << (int)_pockets_move_cache[next_move + i] << ',';
-			f << "last move = " << (int)_pockets_last_pos_cache[last_move];
-			f << '\n';
-
-		}
-		f << '\n';
-	}
-
-
+    uint64_t a[2], b[2];
+    std::memcpy(a, dst, 16);
+    std::memcpy(b, src, 16);
+    a[0] += b[0];
+    a[1] += b[1];
+    std::memcpy(dst, a, 16);
 }
 
-bool board::end()
+}  // namespace
+
+board board::start()
 {
-	return  (_pockets[6] > 36 || _pockets[13]> 36);
-		
+    board b{};
+    for (int side = 0; side < 2; side++)
+        for (int i = 0; i < 6; i++)
+            b.pockets[first_pit(side) + i] = kStonesPerPit;
+    return b;
 }
 
-bool board::no_more_moves(short turn)
+bool board::move(int pit, board& out) const
 {
-	int sum = 0;
+    assert(is_pit_of(pit, 0) || is_pit_of(pit, 1));
+    if (pockets[pit] == 0)
+        return false;
 
-	for (int i=7*turn; i < 6+7*turn;  i++)
-		sum += _pockets[i];
-	return sum == 0;
+    const int side = side_of(pit);
+    board b = *this;
+    for (;;) {
+        const int n = b.pockets[pit];
+        b.pockets[pit] = 0;              // empty the pit first, so every table entry is >= 0
+        add16(b.pockets, kSow.add[pit][n]);
+        pit = kSow.last[pit][n];
+
+        if (!is_pit_of(pit, side))       // ended in a store or on the other side
+            break;
+        if (b.pockets[pit] > 1)          // own pit that had stones: pick them up, keep sowing
+            continue;
+
+        const int across = 12 - pit;     // own empty pit: capture
+        b.pockets[kStore[side]] += b.pockets[across] + 1;
+        b.pockets[across] = 0;
+        b.pockets[pit] = 0;
+        break;
+    }
+    out = b;
+    return true;
 }
 
-int board::score()
+void board::print() const
 {
-	int score = (short)_pockets[6]-(short)_pockets[13];
-	//if (end())
-	//	std::cout << "score on end game ==  " << score << std::endl;
-	return score;
-}
-
-void board::print()
-{
-	std::cout << std::setw(3);
-
-	for (int i = 12; i >6; i--)
-		std::cout << std::setw(3) << (int)_pockets[i];
-	std::cout << std::endl;
-	
-
-	std::cout << (int)_pockets[13] << "                   " << (int)_pockets[6] << std::endl;
-
-	for (int i = 0; i < 6; i++)
-		std::cout << std::setw(3) << (int)_pockets[i];
-
-	std::cout << std::endl;
-
+    std::cout << "\n     ";
+    for (int i = 12; i >= 7; i--)
+        std::cout << std::setw(4) << i;
+    std::cout << "    <- your pits\n     ";
+    for (int i = 12; i >= 7; i--)
+        std::cout << std::setw(4) << int(pockets[i]);
+    std::cout << "\n" << std::setw(5) << int(pockets[kStore[1]]) << std::setw(28) << int(pockets[kStore[0]]) << "\n     ";
+    for (int i = 0; i <= 5; i++)
+        std::cout << std::setw(4) << int(pockets[i]);
+    std::cout << "\n     ";
+    for (int i = 0; i <= 5; i++)
+        std::cout << std::setw(4) << i;
+    std::cout << "    <- computer\n\n";
 }

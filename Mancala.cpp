@@ -1,209 +1,113 @@
-// Mancala.cpp : This file contains the 'main' function. Program execution begins and ends there.
-//
-#define _CRT_SECURE_NO_WARNINGS
-#include <iostream>
+// Mancala: you (side 1, pits 7-12) against the computer (side 0, pits 0-5). You move first.
+
 #include "board.h"
-#include <algorithm>
-#include <vector>
-#include <future>
-#include <atomic>
+#include "search.h"
+
 #include <chrono>
-#include <map>
-#include <ctime>    
+#include <iostream>
+#include <sstream>
+#include <string>
+#include <vector>
 
+namespace {
 
-using namespace std;
-std::atomic<int> threadcount;
-std::map<int, std::vector<int>> moves_map;
-std::vector<int> scores_map;
-const int max_level = 11;
+constexpr int kComputer = 0;
+constexpr int kHuman = 1;
+constexpr double kThinkSeconds = 1.0;   // the computer looks deeper until this time is used
+constexpr int kMaxDepth = 60;
 
-std::ofstream out_moves("out_moves-.txt");
-
-std::mutex gMutex;
-
-int think(board b, int level, short turn)
+// Asks until the human types one of their non-empty pits, or -N to undo
+// their last N moves (N <= max_undo). Returns false at end of input.
+bool read_command(const board& b, int max_undo, int& command)
 {
-	
-	if (b.end() || level == max_level)
-	{
-		int score_end  = b.score();
-		//std::lock_guard<std::mutex> lg(gMutex);
-		//scores_map.push_back(score_end);
-		return score_end;
-	}
-	if (b.no_more_moves(turn))
-		return think(b, level+1, 1 - turn);
+    for (;;) {
+        std::cout << "your move (pit 7-12, or -N to undo N moves): " << std::flush;
+        std::string line;
+        if (!std::getline(std::cin, line))
+            return false;
 
-	int max_score = -99999;
-	int score = 0;
-	int max_pos = -1;
-	board temp_move;
-	
-
-	std::vector<std::pair<std::future<int>,int>> futures;
-	for (int i = 7*turn; i < 6+7*turn; i++)
-	{
-		if (b.move(i, temp_move))
-		{
-			{
-				//std::lock_guard<std::mutex> lg(gMutex);
-				//moves_map[level].push_back(i);
-			}
-			
-			if (threadcount.load() < 3)
-			{
-				threadcount++;
-				futures.push_back(std::make_pair(std::async(std::launch::async, think, temp_move, level + 1, 1 - turn), i));
-			}
-			else
-			{
-				
-				score = think(temp_move, level + 1, 1 - turn);
-				if (max_score < score)
-				{
-					max_score = score;
-					max_pos = i;
-				}
-			}
-		}
-	}
-	for (auto &fu : futures)
-	{
-		int score = fu.first.get();
-		threadcount--;
-		if (max_score < score)
-		{
-				max_score = score;
-				max_pos = fu.second;
-		
-		}
-	}
-	if (level == 0)
-	{
-		std::cout << "max score : " << max_score << std::endl;
-		std::cout << "position : " << max_pos << std::endl;
-		max_score = max_pos;
-
-	}
-	//std::cout << "<-- back from level : " << level << std::endl;
-	return max_score;
+        std::istringstream in(line);
+        int n;
+        std::string rest;
+        if (!(in >> n) || (in >> rest)) {
+            std::cout << "please type one number\n";
+            continue;
+        }
+        if (n < 0) {
+            if (-n > max_undo) {
+                std::cout << "you can undo at most " << max_undo << " move(s)\n";
+                continue;
+            }
+        } else if (!is_pit_of(n, kHuman)) {
+            std::cout << "your pits are 7 to 12\n";
+            continue;
+        } else if (b.pockets[n] == 0) {
+            std::cout << "pit " << n << " is empty\n";
+            continue;
+        }
+        command = n;
+        return true;
+    }
 }
 
+void computer_turn(board& b)
+{
+    if (!b.has_moves(kComputer)) {
+        std::cout << "the computer has no stones and passes\n";
+        return;
+    }
+    const auto t0 = std::chrono::steady_clock::now();
+    const move_choice m = best_move(b, kComputer, kMaxDepth, { 0, kThinkSeconds });
+    const std::chrono::duration<double> took = std::chrono::steady_clock::now() - t0;
 
+    // score() is computer minus you; kWin is added when the game ends
+    std::string expects;
+    if (m.score >= kWin)
+        expects = "it will win by " + std::to_string(m.score - kWin);
+    else if (m.score <= -kWin)
+        expects = "you can win by " + std::to_string(-m.score - kWin);
+    else
+        expects = "expects " + std::string(m.score > 0 ? "+" : "") + std::to_string(m.score) + " for it";
+    std::cout << "computer plays pit " << m.pit << "  (" << expects << ", " << m.depth << " plies ahead, "
+              << m.nodes / 1000000 << "M positions in " << took.count() << " s)\n";
+    b.move(m.pit, b);
+}
 
 void play()
 {
+    board b = board::start();
+    std::vector<board> history;   // the board at the start of each of your turns, for undo
 
-	
+    while (!b.game_over()) {
+        b.print();
+        if (!b.has_moves(kHuman)) {
+            std::cout << "you have no stones and pass\n";
+        } else {
+            int command;
+            if (!read_command(b, int(history.size()), command))
+                return;
+            if (command < 0) {
+                b = history[history.size() + command];
+                history.resize(history.size() + command);
+                continue;
+            }
+            history.push_back(b);
+            b.move(command, b);
+            if (b.game_over())
+                break;
+        }
+        computer_turn(b);
+    }
 
-	
-	if (!out_moves.is_open())
-		return;
-
-	int short computer_play_side = 0;  // 0 lower , 1 upper
-	board b;
-	b.reset();
-	b.prepare_cache();
-	b.validate_cache();
-
-	threadcount.store(0);
-
-	std::vector<board> moves;
-	moves.push_back(b);
-
-	while (!b.end())
-	{
-		//player
-		b.print();
-		std::cout << "player 1" << std::endl;
-		int pot;
-		std::cin >> pot;
-
-		if (pot < 0)
-		{
-			for (int i = 0; i <= -pot; i++)
-			{
-				b = moves.back();
-				moves.pop_back();
-
-			}
-
-		}
-		else
-		{
-			b.move(pot, b);
-			moves.push_back(b);
-
-		}
-
-		if (b.end())
-			break;
-
-		/*b.print();
-		std::cout << "player 2" << std::endl;
-		std::cin >> pot;
-		b.move(pot, b);*/
-
-
-		//comp
-		b.print();
-		std::cout << "player 2" << std::endl;
-		
-		moves_map.clear();
-		auto start = std::chrono::high_resolution_clock::now();
-		b.move(think(b, 0, computer_play_side), b);
-		
-
-		auto end = std::chrono::high_resolution_clock::now();
-		std::chrono::duration<double> diff = end - start;
-		double diff_cout = diff.count();
-		//=============================
-		std::cout << "------------" << std::endl;
-		out_moves << "------------" << std::endl;
-		/*for (auto const& a : moves_map)
-		{
-			std::cout << "\nlevel - " << a.first << " : ";
-			out_moves << "\nlevel - " << a.first << " : ";
-			for (auto const& b : a.second)
-			{
-				std::cout << b << " , ";
-				out_moves << b << " , ";
-			}
-		}*/
-		/*std::sort(scores_map.begin(), scores_map.end());
-		std::cout << "\nscores - ";
-		for (auto const& a : scores_map)
-		{
-			std::cout << a << ',';
-		}
-		std::cout << std::endl;*/
-		//=====================================
-
-		out_moves.close();
-
-		moves.push_back(b);
-
-	}
-	std::cout << "*** end game***" << std::endl;
-
-	
-	
-
-	b.print();
-
+    b.print();
+    const int you = b.pockets[kStore[kHuman]], computer = b.pockets[kStore[kComputer]];
+    std::cout << "*** game over: you " << you << ", computer " << computer << " - "
+              << (you > computer ? "you win" : you < computer ? "the computer wins" : "a draw") << " ***\n";
 }
 
-
+}  // namespace
 
 int main()
 {
-
-	threadcount.store(0);
-	play();
-	
-	
-	
-
+    play();
 }
-
