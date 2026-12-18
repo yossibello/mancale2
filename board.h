@@ -34,8 +34,8 @@ constexpr bool is_pit_of(int pos, int side) { return pos >= first_pit(side) && p
 
 struct alignas(16) board
 {
-    // 0..13 are used. 14 and 15 always stay 0: they make the board 16 bytes,
-    // so one sowing is two 64-bit additions.
+    // 0..13 are used. 14 and 15 always stay 0: they make the board 16 bytes, so one
+    // sowing is a single 16-byte addition, and move() uses them to capture without an if.
     uint8_t pockets[16];
 
     static board start();

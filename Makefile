@@ -13,10 +13,15 @@ mancala: Mancala.cpp $(SOURCES) $(HEADERS)
 tests: tests.cpp $(SOURCES) $(HEADERS)
 	$(CXX) $(CXXFLAGS) tests.cpp $(SOURCES) -o $@ $(LDLIBS)
 
-test: tests
+# the same tests with the plain C++ move (no NEON/SSE2)
+tests-portable: tests.cpp $(SOURCES) $(HEADERS)
+	$(CXX) $(CXXFLAGS) -DMANCALA_PORTABLE tests.cpp $(SOURCES) -o $@ $(LDLIBS)
+
+test: tests tests-portable
 	./tests
+	./tests-portable
 
 clean:
-	rm -f mancala tests
+	rm -f mancala tests tests-portable
 
 .PHONY: all test clean

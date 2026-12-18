@@ -184,6 +184,7 @@ struct worker
 {
     shared_state& sh;
     long long nodes = 0;
+    long long next_clock_check = 4096;
 
     explicit worker(shared_state& s) : sh(s) {}
     ~worker() { sh.nodes += nodes; }
@@ -193,8 +194,11 @@ struct worker
     // <= alpha means "no better than alpha", >= beta means "at least beta".
     int search(const board& b, int side, int depth, int alpha, int beta, const split_node* sp)
     {
-        if ((++nodes & 4095) == 0 && sh.deadline && clock_type::now() > *sh.deadline)
-            sh.stop = true;
+        if (++nodes >= next_clock_check) {
+            next_clock_check = nodes + 4096;
+            if (sh.deadline && clock_type::now() > *sh.deadline)
+                sh.stop = true;
+        }
         if (aborted(sh, sp))
             return 0;   // nobody will use it
 
@@ -203,6 +207,26 @@ struct worker
             return sign(side) * leaf_score(b, over);
         if (!b.has_moves(side))
             return -search(b, 1 - side, depth - 1, -beta, -alpha, sp);
+
+        if (depth == 1) {
+            // The boards after these moves are the last ones looked at: take their scores
+            // right here, without sorting and without calls, and stop at the first one
+            // that is good enough. (Most positions searched are of this kind.)
+            int best = -kInfinity;
+            board next;
+            for (int pit = first_pit(side); pit < first_pit(side) + 6; pit++) {
+                if (!b.move(pit, next))
+                    continue;
+                nodes++;
+                const int s = sign(side) * leaf_score(next, next.game_over());
+                if (s > best) {
+                    best = s;
+                    if (s >= beta)
+                        break;
+                }
+            }
+            return best;
+        }
 
         board children[6];
         const int n = ordered_moves(b, side, children);
